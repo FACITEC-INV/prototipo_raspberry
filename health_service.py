@@ -270,7 +270,7 @@ def notify_status(reporte, url):
             estado_enum = payload["diagnostico"][key]["status"]
             payload["diagnostico"][key]["status"] = estado_enum.value
         requests.post(url, json=payload, timeout=5)
-        log.info(f"[HEALTH] Reposte enviado al servidor: {payload}")
+        log.info(f"[HEALTH] Reporte enviado al servidor: {payload}")
     except Exception as e:
         log.error(f"[HEALTH] No se pudo enviar el reporte al servidor: {e}")
 
