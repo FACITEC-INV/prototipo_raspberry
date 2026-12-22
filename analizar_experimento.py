@@ -49,7 +49,7 @@ def analyze(folder):
         retry = int(row["attempt_number"]) > 1
         events[kind] += 1
         events["retries"] += retry
-        events["normal_success"] += scenario == "NORMAL" and kind == "SUCCESS"
+        events["normal_success"] += scenario in ("NORMAL", "INITIAL_NORMAL") and kind == "SUCCESS"
         if row["local_status_updated"] == "True":
             complete.add(key)
             if retry:

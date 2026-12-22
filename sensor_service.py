@@ -1,3 +1,4 @@
+import os
 import serial
 import experimental as exp
 import serial.tools.list_ports
@@ -18,6 +19,10 @@ hilo_sensores = None
 
 def find_arduino():
     """Busca y retorna el puerto donde se encuentra el Arduino."""
+    if os.name == "nt":
+        puerto = cargar_config().get("puerto_serial_windows")
+        if puerto:
+            return puerto
     ports = serial.tools.list_ports.comports()
     for port in ports:
         if any(
@@ -93,7 +98,8 @@ def leer_datos(call_guardar_lectura):
         "COND (µS/cm)": "con",
         "Turbidez (NTU)": "tur",
         "TDS(ppm)": "tsd",
-        "TEMP (C)": "tem"
+        "TEMP (C)": "tem",
+        "Temperatura (C)": "tem"
     }
 
     while running:
@@ -187,6 +193,7 @@ def leer_datos(call_guardar_lectura):
 
         except serial.SerialException as e:
             log.error(f"[SENSORS-HARDWARE] Error de conexión con Arduino: {e}")
+            time.sleep(5)
 
         except Exception as e:
             exp.event("ERROR", error=type(e).__name__)

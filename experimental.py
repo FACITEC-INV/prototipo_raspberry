@@ -44,10 +44,13 @@ def now():
 
 
 def start(config):
-    global active, closing, directory, device, weights, seed
+    global active, closing, directory, device, weights, seed, initial_normal_batches
     opt = config.get("experimental", {})
     if opt.get("enabled") is not True:
         return
+    initial_normal_batches = opt.get("initial_normal_batches", 0)
+    if type(initial_normal_batches) is not int or initial_normal_batches < 0:
+        raise ValueError("initial_normal_batches debe ser un entero no negativo")
     weights = [opt[k] for k in ("connection_failure_pct", "ack_loss_pct", "normal_pct")]
     if (any(type(w) not in (int, float) or not 0 <= w <= 100 for w in weights)
             or not math.isclose(sum(weights), 100, rel_tol=0, abs_tol=1e-9)):
@@ -70,7 +73,8 @@ def start(config):
     closing = False
     active = True
     event("START", weights=weights, seed=seed, directory=str(directory),
-          previous_batches=Trial.select().where(Trial.scenario != "PREEXISTING").count(),
+          initial_normal_batches=initial_normal_batches, initial_assigned=initial_count(),
+          previous_batches=randomized_count(),
           acquisition_seconds=config.get("intervalo_lectura_seg"),
           sync_minutes=config.get("intervalo_actualizacion_min"))
 
@@ -127,15 +131,27 @@ def flush_frames(frames, stored):
     frames.clear()
 
 
-def reserve(batch, existing):
+def initial_count():
+    return Trial.select().where(Trial.scenario == "INITIAL_NORMAL").count()
+
+
+def randomized_count():
+    return Trial.select().where(Trial.scenario.not_in(["PREEXISTING", "FINAL", "INITIAL_NORMAL"])).count()
+
+
+def reserve(batch, existing, final=False):
     with db.atomic("IMMEDIATE"):
         trial = Trial.get_or_none(Trial.batch == batch)
         if trial is None:
             # Un lote heredado pudo haberse transmitido antes de activar el modo.
             if existing:
                 scenario = "PREEXISTING"
+            elif final:
+                scenario = "FINAL"
+            elif initial_normal_batches and initial_count() < initial_normal_batches:
+                scenario = "INITIAL_NORMAL"
             else:
-                index = Trial.select().where(Trial.scenario != "PREEXISTING").count()
+                index = randomized_count()
                 scenario = random.Random(f"{seed}:{index}").choices(
                     ["CONNECTION_FAILURE", "ACK_LOSS", "NORMAL"], weights=weights)[0]
             trial = Trial.create(batch=batch, scenario=scenario)
@@ -222,10 +238,12 @@ def transmit(config, payload, trial, row):
     return ""
 
 
-def send(config, batch, readings, payload, existing=False):
-    trial = reserve(batch, existing)
+def send(config, batch, readings, payload, existing=False, final=False):
+    trial = reserve(batch, existing, final)
     first = trial.attempts == 1
     scenario = trial.scenario
+    if first and scenario == "INITIAL_NORMAL":
+        log.info("[EXP] Lote inicial %d/%d sin simulación: %s", initial_count(), initial_normal_batches, batch)
     event(("RESUME" if existing else "CREATE") if first else "RETRY", batch,
           attempt=trial.attempts, scenario=scenario)
     row = dict(timestamp=now(), device_id=device, batch_id=batch, attempt_number=trial.attempts,
@@ -234,13 +252,13 @@ def send(config, batch, readings, payload, existing=False):
                last_measurement_timestamp=readings[-1]["timestamp"].astimezone().isoformat(),
                local_status_updated=False, event_type="REAL_FAILURE")
     try:
-        if first and scenario == "CONNECTION_FAILURE":
+        if not final and first and scenario == "CONNECTION_FAILURE":
             row["event_type"] = "SIMULATED_CONNECTION_FAILURE"
         else:
             error = transmit(config, payload, trial, row)
             if error:
                 row["error_message"] = error
-            elif first and scenario == "ACK_LOSS":
+            elif not final and first and scenario == "ACK_LOSS":
                 row["event_type"] = "SIMULATED_ACK_LOSS"
             else:
                 with db.atomic():

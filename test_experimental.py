@@ -7,10 +7,27 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 import requests
+import app
 import experimental as exp
 import db_service as store
 from analizar_experimento import analyze, rows
-from sync_service import ejecuta_envio
+from sync_service import ejecuta_envio, enviar_restantes
+
+
+class Diagnostico(unittest.TestCase):
+    def test_pregunta(self):
+        with patch("builtins.input", side_effect=["?", "Sí", "n"]):
+            self.assertTrue(app.continuar_experimento())
+            self.assertFalse(app.continuar_experimento())
+
+    def test_plataforma_y_modo_experimental(self):
+        with patch.object(app.os, "name", "nt"):
+            for enabled in (False, True):
+                self.assertFalse(app.usar_diagnostico({"experimental": {"enabled": enabled}}))
+        with patch.object(app.os, "name", "posix"):
+            self.assertFalse(app.usar_diagnostico({"experimental": {"enabled": True}}))
+            self.assertTrue(app.usar_diagnostico({}))
+            self.assertTrue(app.usar_diagnostico({"experimental": {"enabled": False}}))
 
 
 def reply(status=200, **fields):
@@ -45,10 +62,10 @@ class Experiment(unittest.TestCase):
         if not self.db.is_closed():
             self.db.close()
 
-    def start(self, connection=0, ack=0):
+    def start(self, connection=0, ack=0, initial=0):
         self.config["experimental"] = dict(enabled=True, seed=42, directory=str(self.folder),
                                            connection_failure_pct=connection, ack_loss_pct=ack,
-                                           normal_pct=100-connection-ack)
+                                           normal_pct=100-connection-ack, initial_normal_batches=initial)
         exp.start(self.config)
 
     def run_cycle(self):
@@ -56,6 +73,46 @@ class Experiment(unittest.TestCase):
 
     def history(self):
         return list(rows(self.folder, exp.SYNC))
+
+    def test_iniciales_con_reintento_y_reinicio(self):
+        self.start(connection=100, initial=2)
+        store.guardar_lectura({"tur": 1})
+        self.http.side_effect = [requests.Timeout(), reply(), reply()]
+        self.run_cycle()
+        self.run_cycle()
+        exp.stop()
+        self.close()
+        self.start(connection=100, initial=2)
+        for tur in (2, 3):
+            store.guardar_lectura({"tur": tur})
+            self.run_cycle()
+        history = self.history()
+        self.assertEqual([r["experimental_scenario"] for r in history],
+                         ["INITIAL_NORMAL"] * 3 + ["CONNECTION_FAILURE"])
+        self.assertEqual([r["event_type"] for r in history],
+                         ["REAL_FAILURE", "RECOVERY_SUCCESS", "SUCCESS", "SIMULATED_CONNECTION_FAILURE"])
+        self.assertEqual(self.http.call_count, 3)
+        self.assertEqual(exp.randomized_count(), 1)
+
+    def test_cierre_con_fallo(self):
+        self.start(connection=100)
+        viejo = store.guardar_lectura({"tur": 1})
+        self.run_cycle()
+        nuevo = store.guardar_lectura({"tur": 2})
+        self.http.side_effect = [requests.Timeout(), reply()]
+        self.assertEqual(enviar_restantes(self.config), 1)
+        self.assertFalse(store.Lectura.get_by_id(viejo.id).is_send)
+        self.assertTrue(store.Lectura.get_by_id(nuevo.id).is_send)
+        self.assertEqual(self.history()[2]["experimental_scenario"], "FINAL")
+        self.assertEqual(self.http.call_count, 2)
+
+    def test_cierre_ack(self):
+        self.start(ack=100)
+        store.guardar_lectura({"tur": 1})
+        self.run_cycle()
+        self.http.return_value = reply(alreadyStored=True)
+        self.assertEqual(enviar_restantes(self.config), 0)
+        self.assertEqual(self.history()[-1]["event_type"], "DUPLICATE_BATCH_ACK")
 
     def test_ack_restart(self):
         self.start(ack=100)

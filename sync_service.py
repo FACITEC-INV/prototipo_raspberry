@@ -1,7 +1,9 @@
 import requests
 import experimental as exp
-from db_service import actualizar_enviados, obtener_o_crear_lote_pendiente
+from db_service import (actualizar_enviados, obtener_o_crear_lote_pendiente,
+                        lotes_al_cerrar, contar_pendientes)
 import threading
+_timer_lock = threading.Lock()
 from conf_service import actualizar_config, cargar_config
 from auth_service import request_con_jwt
 from logs_service import log
@@ -49,7 +51,7 @@ def obtener_info_sincronizacion(base_url, url_consulta, dispositivo_id):
     """
     try:
         url = f"{base_url}{url_consulta}/{dispositivo_id}"
-        response = request_con_jwt("GET", url, timeout=(10, 10), reintentar_401=True)
+        response = request_con_jwt("GET", url, timeout=(30, 30), reintentar_401=True)
         if response is None:
             log.warning("[SYNC] Petición omitida por falta de device_token.")
             return None, None
@@ -105,6 +107,21 @@ def obtener_info_sincronizacion(base_url, url_consulta, dispositivo_id):
 # ------------------------------------------------------------------------------
 # SECCIÓN: GESTIÓN DE DATOS (UPLINK)
 # ------------------------------------------------------------------------------
+
+def enviar_restantes(config):
+    exp.event("FINAL_SEND_START")
+    for lote_id, lecturas, existente in lotes_al_cerrar():
+        log.info("[SYNC] Envío final del lote %s (%d lecturas).", lote_id, len(lecturas))
+        payload = payload_lote(config["dispositivo_id"], lote_id, lecturas)
+        exp.send(config, lote_id, lecturas, payload, existente, final=True)
+    pendientes = contar_pendientes()
+    exp.event("FINAL_SEND_END", pending_records=pendientes)
+    if pendientes:
+        log.warning("[SYNC] Quedan %d lecturas pendientes en SQLite.", pendientes)
+    else:
+        log.info("[SYNC] Envío final completo. Sin lecturas pendientes.")
+    return pendientes
+
 
 def ejecuta_envio(config):
     """Obtiene el lote pendiente (o crea uno nuevo) y lo envía al servidor."""
@@ -215,12 +232,15 @@ def tarea_periodica():
     Coordina la ejecución de tareas y la reprogramación del timer.
     """
     global timer, ultimo_intervalo
+    if exp.closing:
+        return
 
     # 1. Ejecución de Tareas:
     try:
         config = cargar_config()
         ejecuta_sincronizacion(config)
-        ejecuta_envio(config)
+        if not exp.closing:
+            ejecuta_envio(config)
 
     except Exception as e:
         log.error(f"[SYNC] Error en la ejecución de tareas: {e}")
@@ -240,9 +260,12 @@ def tarea_periodica():
         ultimo_intervalo = intervalo_actual
         tiempo_espera = intervalo_actual * 60       # de minutos a segundos
 
-        timer = threading.Timer(tiempo_espera, tarea_periodica)
-        timer.daemon = True
-        timer.start()
+        with _timer_lock:
+            if exp.closing:
+                return
+            timer = threading.Timer(tiempo_espera, tarea_periodica)
+            timer.daemon = True
+            timer.start()
     
     except Exception as e:
         log.error(f"[SYNC] Error fatal al reprogramar el ciclo: {e}")
@@ -260,11 +283,15 @@ def iniciar_sincronizacion():
 
 def detener_sincronizacion():
     global timer
-    if timer:
-        timer.cancel()
+    with _timer_lock:
+        actual = timer
         if exp.active:
             exp.closing = True
-            timer.join()
+        if actual:
+            actual.cancel()
+    if actual:
+        if exp.active:
+            actual.join()
         log.info("[SYNC] Servicio de sincronización finalizado.")
 
 

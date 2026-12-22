@@ -20,11 +20,18 @@
 | Parámetro | Predeterminado | Uso |
 |---|---|---|
 | enabled | false | Usar el booleano true para activar al arrancar |
+| initial_normal_batches | 2 | Lotes nuevos sin simulación antes del sorteo. Usar 0 para sortear desde el inicio |
 | connection_failure_pct | 30 | Omitir el POST del lote |
 | ack_loss_pct | 30 | Ignorar un ACK válido |
 | normal_pct | 40 | Enviar sin intervención |
 | seed | 42 | Entero para reproducir la asignación |
 | directory | experimentos | Ruta absoluta o relativa al directorio de trabajo |
+
+Los lotes iniciales se registran como INITIAL_NORMAL. Se cuentan por UUID en
+la tabla trial de sensores.db. Los reinicios y el cambio de directorio conservan
+el avance. Los reintentos, lotes heredados y envíos de cierre no consumen cupos.
+Los dos primeros lotes nuevos usan el POST habitual incluso si hay errores
+reales. Desde el tercero se aplica el sorteo sin alterar la secuencia aleatoria.
 
 Los tres pesos deben estar entre 0 y 100 y sumar 100. Una configuración activa
 inválida impide iniciar el ensayo. Para probar un escenario se puede usar 100/0/0,
@@ -34,7 +41,22 @@ Cambiar de directorio conserva ese índice. Registrar la versión de Python y us
 una base de ensayo nueva para repetir la secuencia desde cero. Conservar la base
 original. Se mantienen los intervalos existentes (300 s y 15 min en la configuración
 entregada) y la negociación del intervalo con el servidor. La simulación solo
-afecta al POST de lecturas. El diagnóstico y la consulta de configuración continúan.
+afecta al POST de lecturas. La consulta de configuración continúa.
+El diagnóstico de Raspberry Pi se omite cuando `experimental.enabled` es
+`true` y siempre en Windows. Reiniciar M2 para aplicar el cambio.
+
+## Cierre desde la consola
+
+Con el modo experimental activo, pulsar Ctrl+C en la terminal interactiva
+de M2. Responder `s` para continuar o `n` para cerrar y pulsar Enter.
+Mientras se espera la respuesta los servicios siguen activos. Con `n` se
+detiene la adquisición, se espera el envío en curso y se intenta enviar cada
+lote pendiente una vez sin simular fallos. Las lecturas sin lote se agrupan
+como FINAL y los reintentos conservan el escenario original. Si falta una
+confirmación válida, las lecturas quedan pendientes en SQLite para el próximo
+arranque. Consultar FINAL_SEND_START y FINAL_SEND_END en el registro.
+El botón Detener de VS Code, SIGTERM y el servicio sin terminal no presentan
+la pregunta ni solicitan el envío final.
 
 ## Persistencia y contrato
 

@@ -118,6 +118,25 @@ def obtener_pendientes():
             return []
 
 
+def lotes_al_cerrar():
+    """Con la adquisición detenida, visitar cada lote una sola vez."""
+    pendientes = Lectura.select().where(Lectura.is_send == False)
+    ids = list(pendientes.select(Lectura.lote_id)
+               .where(Lectura.lote_id.is_null(False)).distinct().scalars())
+    for lote_id in ids:
+        filas = pendientes.where(Lectura.lote_id == lote_id).order_by(Lectura.timestamp, Lectura.id)
+        yield lote_id, list(filas.dicts()), True
+    while True:
+        lote_id, filas = crear_lote_pendiente()
+        if not lote_id:
+            break
+        yield lote_id, filas, False
+
+
+def contar_pendientes():
+    return Lectura.select().where(Lectura.is_send == False).count()
+
+
 def obtener_lote_pendiente():
     """
     Retoma el lote no enviado más antiguo (según la lectura más antigua).
