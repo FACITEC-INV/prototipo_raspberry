@@ -1,7 +1,8 @@
 import requests
-from db_service import actualizar_enviados, obtener_pendientes
+from db_service import actualizar_enviados, obtener_o_crear_lote_pendiente
 import threading
-from conf_service import cargar_config, guardar_config
+from conf_service import actualizar_config, cargar_config
+from auth_service import request_con_jwt
 from logs_service import log
 
 timer = None                # Referencia para el timer
@@ -21,8 +22,8 @@ def ejecuta_sincronizacion(config):
         )
 
         if intervalo_servidor and intervalo_servidor != config.get("intervalo_actualizacion_min"):
+            actualizar_config({"intervalo_actualizacion_min": intervalo_servidor})
             config["intervalo_actualizacion_min"] = intervalo_servidor
-            guardar_config(config)
             log.info(f"[SYNC] Cambiando Intervalo a {intervalo_servidor} min.")
 
     except Exception as e:
@@ -47,7 +48,10 @@ def obtener_info_sincronizacion(base_url, url_consulta, dispositivo_id):
     """
     try:
         url = f"{base_url}{url_consulta}/{dispositivo_id}"
-        response = requests.get(url, timeout=(10, 10))
+        response = request_con_jwt("GET", url, timeout=(10, 10), reintentar_401=True)
+        if response is None:
+            log.warning("[SYNC] Petición omitida por falta de device_token.")
+            return None, None
         response.raise_for_status()               # Lanza error si status!=200
         data = response.json()
 
@@ -102,19 +106,20 @@ def obtener_info_sincronizacion(base_url, url_consulta, dispositivo_id):
 # ------------------------------------------------------------------------------
 
 def ejecuta_envio(config):
-    """Obtiene los datos pendientes de envío y los envía al servidor."""
+    """Obtiene el lote pendiente (o crea uno nuevo) y lo envía al servidor."""
     try:
-        lecturas = obtener_pendientes()
-        if not lecturas:
+        lote_id, lecturas = obtener_o_crear_lote_pendiente()
+        if not lote_id or not lecturas:
             log.info("[SYNC] Sin datos pendientes de envío.")
             log.info("[SYNC] Operación de envío cancelada.")
             return
 
-        log.info(f"[SYNC] Procesando lote de {len(lecturas)} pendientes...")
+        log.info(f"[SYNC] Procesando lote {lote_id} de {len(lecturas)} pendientes...")
         exito, ids_enviados = enviar_lecturas(
             config["base_url"], 
             config["url_envio"], 
             config["dispositivo_id"], 
+            lote_id,
             lecturas
         )
 
@@ -124,15 +129,16 @@ def ejecuta_envio(config):
         log.error(f"[SYNC] Fallo en el proceso de envío de datos: {e}")
 
 
-def enviar_lecturas(base_url, url_envio, dispositivo_id, lecturas):
+def enviar_lecturas(base_url, url_envio, dispositivo_id, lote_id, lecturas):
     """
-    Ejecuta la petición HTTP POST para subir las lecturas al servidor central.
+    Ejecuta la petición HTTP POST para subir un lote de lecturas al servidor.
 
     Args:
         base_url (str): URL base de la API.
         url_envio (str): Endpoint para el upload de datos.
         dispositivo_id (str): ID único del nodo sensor.
-        lecturas (list): Lista de objetos del modelo Lectura.
+        lote_id (UUID): Identificador del lote a enviar.
+        lecturas (list): Lista de objetos del modelo Lectura del lote.
 
     Returns:
         tuple: (bool, list) Indica si el envío fue exitoso y la lista de IDs.
@@ -141,13 +147,14 @@ def enviar_lecturas(base_url, url_envio, dispositivo_id, lecturas):
         No lanza excepciones: Manejo interno de errores de transporte y HTTP.
     """
 
-    if not lecturas:
-        log.info("[SYNC] Envío cancelado, arg lectura vacío o nulo.")
+    if not lecturas or lote_id is None:
+        log.info("[SYNC] Envío cancelado, lote o lecturas vacíos.")
         return False, []
 
     # Serialización de datos
     payload = {
         "dispositivoId": dispositivo_id,
+        "loteId": str(lote_id),
         "lecturas": [{
                 "fecha": l["timestamp"].isoformat() if l["timestamp"] else None,
                 "od": l["od"],
@@ -162,15 +169,31 @@ def enviar_lecturas(base_url, url_envio, dispositivo_id, lecturas):
 
     try:
         url = f"{base_url}{url_envio}"
-        response = requests.post(
+        response = request_con_jwt(
+                "POST",
                 url,
                 json=payload,
                 headers={"Content-Type": "application/json"},
-                timeout=(10, 60)
+                timeout=(10, 60),
+                reintentar_401=True,
             )
 
-        if response.status_code in [200,201]:
-            log.info(f"[SYNC] Se enviaron {len(lecturas)} registros correctamente.")
+        if response is None:
+            log.warning("[SYNC] Envío omitido por falta de device_token.")
+            return False, []
+
+        if response.status_code in (200, 201):
+            try:
+                data = response.json()
+            except ValueError as e:
+                log.error(f"[SYNC] Respuesta no JSON del servidor: {e}")
+                return False, []
+
+            if not isinstance(data, dict) or data.get("success") is not True:
+                log.error(f"[SYNC] Respuesta sin éxito del servidor: {response.text}")
+                return False, []
+
+            log.info(f"[SYNC] Se envió el lote {lote_id} con {len(lecturas)} registros correctamente.")
             ids_procesados = [l["id"] for l in lecturas]
             return True, ids_procesados
 

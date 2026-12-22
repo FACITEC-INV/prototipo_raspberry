@@ -39,6 +39,7 @@ class Lectura(BaseModel):
     tsd = FloatField(null=True)
     tem = FloatField(null=True)
     is_send=BooleanField(null=False, default=False)
+    lote_id = UUIDField(null=True)
 
 # ------------------------------------------------------------------------------
 # SECCIÓN: OPERACIONES CRUD
@@ -115,6 +116,82 @@ def obtener_pendientes():
         except Exception as e:
             log.error(f"[DBSERVICE] Error al recuperar pendientes: {e}")
             return []
+
+
+def obtener_lote_pendiente():
+    """
+    Retoma el lote no enviado más antiguo (según la lectura más antigua).
+
+    Returns:
+        tuple: (lote_id, lecturas) o (None, []) si no hay lotes pendientes.
+    """
+    with db:
+        try:
+            primera = (
+                Lectura.select(Lectura.lote_id)
+                .where((Lectura.is_send == False) & (Lectura.lote_id.is_null(False)))
+                .order_by(Lectura.timestamp.asc())
+                .first()
+            )
+            if primera is None or primera.lote_id is None:
+                return None, []
+
+            lote_id = primera.lote_id
+            lecturas = list(
+                Lectura.select()
+                .where((Lectura.is_send == False) & (Lectura.lote_id == lote_id))
+                .order_by(Lectura.timestamp.asc())
+                .dicts()
+            )
+            return lote_id, lecturas
+        except Exception as e:
+            log.error(f"[DBSERVICE] Error al recuperar lote pendiente: {e}")
+            return None, []
+
+
+def crear_lote_pendiente(limite=1000):
+    """
+    Crea un lote nuevo asignando un UUID común a hasta `limite` lecturas
+    pendientes que todavía no tienen lote.
+
+    Returns:
+        tuple: (lote_id, lecturas) o (None, []) si no hay lecturas sin lote.
+    """
+    with db.atomic():
+        try:
+            filas = list(
+                Lectura.select(Lectura.id)
+                .where((Lectura.is_send == False) & (Lectura.lote_id.is_null(True)))
+                .order_by(Lectura.timestamp.asc())
+                .limit(limite)
+                .tuples()
+            )
+            ids = [fila[0] for fila in filas]
+            if not ids:
+                return None, []
+
+            lote_id = uuid4()
+            Lectura.update(lote_id=lote_id).where(Lectura.id << ids).execute()
+            lecturas = list(
+                Lectura.select()
+                .where((Lectura.is_send == False) & (Lectura.lote_id == lote_id))
+                .order_by(Lectura.timestamp.asc())
+                .dicts()
+            )
+            return lote_id, lecturas
+        except Exception as e:
+            log.error(f"[DBSERVICE] Error al crear lote pendiente: {e}")
+            return None, []
+
+
+def obtener_o_crear_lote_pendiente():
+    """
+    Retoma el lote pendiente más antiguo o crea uno nuevo si no existe.
+    """
+    lote_id, lecturas = obtener_lote_pendiente()
+    if lote_id is not None:
+        return lote_id, lecturas
+    return crear_lote_pendiente()
 
 
 def eliminar_lecturas_antiguas(dias=30):

@@ -1,10 +1,10 @@
 import os
 import subprocess
-import requests
 import threading
 import time
 from conf_service import cargar_config
 from enum import Enum
+from auth_service import request_con_jwt
 from logs_service import log
 from db_service import obtener_fecha_ultimo_registro as obfech
 
@@ -264,12 +264,27 @@ def notify_status(reporte, url):
     try:
         payload = {
             "dispositivo_id": reporte["dispositivo_id"],
-            "diagnostico": reporte["diagnostico"].copy()
+            "diagnostico": {
+                key: {
+                    **item,
+                    "status": item["status"].value
+                    if isinstance(item["status"], Status)
+                    else item["status"],
+                }
+                for key, item in reporte["diagnostico"].items()
+            },
         }
-        for key in payload["diagnostico"]:
-            estado_enum = payload["diagnostico"][key]["status"]
-            payload["diagnostico"][key]["status"] = estado_enum.value
-        requests.post(url, json=payload, timeout=5)
+        response = request_con_jwt(
+            "POST", url, json=payload, timeout=5, reintentar_401=False
+        )
+        if response is None:
+            log.warning("[HEALTH] Reporte omitido por falta de device_token.")
+            return
+        if response.status_code not in (200, 201):
+            log.error(
+                f"[HEALTH] Reporte rechazado por el servidor: HTTP {response.status_code}"
+            )
+            return
         log.info(f"[HEALTH] Reporte enviado al servidor: {payload}")
     except Exception as e:
         log.error(f"[HEALTH] No se pudo enviar el reporte al servidor: {e}")

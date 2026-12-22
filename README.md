@@ -9,6 +9,7 @@ Este proyecto contiene el código fuente para el dispositivo de captura de datos
 ```text
  ├── app.py                # Orquestador principal del sistema
  ├── app.service           # Archivo de configuración para el servicio systemd
+ ├── auth_service.py       # Cliente HTTP autenticado y renovación de JWT
  ├── conf_service.py       # Servicio de gestión de configuración local (JSON)
  ├── config.json           # Parámetros de configuración (URLs, IDs, intervalos, límites)
  ├── db_service.py         # Gestión de base de datos SQLite, mantenimiento y limpieza
@@ -95,6 +96,7 @@ graph TD
 * **Db service:** Gestiona la persistencia en una base de datos SQLite optimizada con el modo **WAL (Write-Ahead Logging)** para permitir lecturas y escrituras simultáneas. Incluye un hilo de mantenimiento para limpieza automática de datos antiguos.
 * **Sync service:** Realiza un *handshake* dinámico con el servidor para actualizar intervalos de captura y gestiona el envío de lotes pendientes cuando hay conectividad.
 * **Health service:** Hilo supervisor independiente que monitorea activamente la temperatura del SoC de la Raspberry Pi, el almacenamiento en la tarjeta SD, el estado del lazo con el Arduino y los flags de subvoltaje de la línea de energía mediante comandos internos del sistema.
+* **Auth service:** Centraliza las peticiones HTTP al servidor agregando el header `Authorization: Bearer <device_token>`, renueva el JWT de forma reactiva ante respuestas `401` y persiste el token actualizado en `config.json` junto con el lock de configuración.
 
 ## Requisitos de hardware
 
@@ -151,6 +153,7 @@ pip install -r requirements.txt
   "url_consulta": "/sync",
   "url_envio": "/lecturas/add",
   "dispositivo_id": "22f8dbe0-9324-4798-b3b3-38ccdf200d2d",
+  "device_token": "<jwt-del-dispositivo>",
   "intervalo_actualizacion_min": 10,
   "dias_retencion_local": 30,
   "intervalo_lectura_seg": 180,
@@ -173,6 +176,8 @@ pip install -r requirements.txt
   }
 }
 ```
+
+El campo `device_token` se configura de forma manual durante el aprovisionamiento del dispositivo con el JWT entregado por el servidor. Si está ausente o vacío, el dispositivo registra una advertencia, omite las peticiones HTTP y continúa capturando lecturas localmente.
 
 ## Gestión de ejecución (Systemd)
 
@@ -202,6 +207,8 @@ journalctl -u app.service -f
 
 El sistema utiliza **UUID** como clave primaria para garantizar la unicidad de los registros entre múltiples dispositivos durante la sincronización global con la API central.
 
+> **Nota de actualización:** esta versión agrega la columna `lote_id` a la tabla `Lectura`. Si se actualiza desde una versión anterior, detener el servicio y eliminar `sensores.db`, `sensores.db-wal` y `sensores.db-shm` antes de iniciar; la base se recreará con el nuevo esquema (se pierden las lecturas locales no sincronizadas).
+
 ### Diccionario de datos: Tabla `Lectura`
 
 | Campo | Tipo | Descripción |
@@ -215,6 +222,18 @@ El sistema utiliza **UUID** como clave primaria para garantizar la unicidad de l
 | `tsd` | Float | Sólidos disueltos totales (ppm). |
 | `tem` | Float | Temperatura del agua (°C). |
 | `is_send` | Boolean | Estado de sincronización (True: Enviado / False: Pendiente). |
+| `lote_id` | UUID | Identificador del lote de envío compartido por las lecturas de un mismo lote (nullable hasta asignarse). |
+
+## Autenticación JWT
+
+Todas las peticiones HTTP hacia el servidor central (`GET /api/sync/{id}`, `POST /api/lecturas/add` y `POST /api/sync/status`) incluyen el header `Authorization: Bearer <device_token>`, utilizando el token configurado manualmente en `config.json`.
+
+Cuando el servidor responde `401`, el `auth_service` solicita un token nuevo mediante `POST /api/sync/refresh-token`, enviando el token anterior como Bearer y `{"dispositivoId": "<uuid>"}` en el cuerpo. Si la respuesta es exitosa, el nuevo token se guarda en `device_token` dentro de `config.json` con lock y escritura atómica. La renovación está serializada para evitar que dos hilos renueven simultáneamente y reutiliza el token actual si otro hilo ya lo actualizó.
+
+- En los envíos de lecturas y en la consulta de sincronización, tras renovar el token se reintenta una única vez la petición (en el envío se conserva el mismo `lote_id`).
+- En el reporte de salud, un `401` dispara la renovación del token pero no se reintenta el envío del reporte en ese ciclo.
+- Si `device_token` está ausente o vacío, el dispositivo registra una advertencia, omite las peticiones HTTP y sigue capturando y almacenando lecturas localmente.
+- Si la renovación falla por error de red o respuesta inválida, se registra el error, se conserva el token anterior y el sistema continúa operando para reintentar en ciclos posteriores.
 
 ## Manejo de errores y resiliencia
 
