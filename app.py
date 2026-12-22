@@ -1,4 +1,7 @@
 import time
+import signal
+import experimental as exp
+from conf_service import cargar_config
 from logs_service import log
 from db_service import init_db, guardar_lectura, iniciar_mantenimiento, detener_mantenimiento
 from sensor_service import iniciar_lectura, detener_lectura
@@ -13,6 +16,9 @@ def main():
         log.info("[MAIN] === Iniciando Sistema de Monitoreo FACITEC ===")
         init_db()
         log.info("[MAIN] Iniciando servicio de sensores...")
+        exp.start(cargar_config())
+        if exp.active:
+            signal.signal(signal.SIGTERM, lambda *_: detener_sistema())
         iniciar_lectura(guardar_lectura)
         log.info("[MAIN] Iniciando servicio de mantenimiento...")
         iniciar_mantenimiento()
@@ -31,6 +37,8 @@ def main():
     except Exception as e:
         log.error(f"[MAIN] Error no controlado en el hilo principal: {e}")
         detener_sistema()
+    finally:
+        exp.stop()
 
 
 def detener_sistema():

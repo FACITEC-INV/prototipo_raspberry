@@ -19,6 +19,9 @@ def _enviar_con_token(method, url, token, kwargs):
     opciones = dict(kwargs)
     headers = dict(opciones.pop("headers", None) or {})
     headers["Authorization"] = f"Bearer {token}"
+    medir = opciones.pop("medir", None)
+    if medir:
+        return medir(requests.request, method, url, headers=headers, **opciones)
     return requests.request(method, url, headers=headers, **opciones)
 
 

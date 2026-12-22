@@ -254,3 +254,7 @@ El SCA implementa un diseño **Self-healing** (auto-recuperable) y enfocado en l
 ## Licencia
 
 Este proyecto está licenciado bajo los términos de la **Licencia Pública General de GNU v3.0**. Consulta el archivo [LICENSE.md](./LICENSE.md) para más detalles.
+
+## Experimento M2
+
+[Configuración, registros, pruebas y análisis de resultados](EXPERIMENTO.md)

@@ -1,13 +1,21 @@
 {
-    "device_name": "nodo-rio-piratiy",
+    "device_name": "nodo-terminal01",
     "base_url": "http://x.x.x.x:xxxx/api",
     "url_consulta": "/sync",
     "url_envio": "/lecturas/add",
     "dispositivo_id": "22f8dbe0-9324-4798-b3b3-38ccdf200d2d",
-    "device_token": "jwt"
+    "device_token": "jwt",
     "intervalo_actualizacion_min": 15,
     "dias_retencion_local": 30,
     "intervalo_lectura_seg": 300,
+    "experimental": {
+        "enabled": false,
+        "connection_failure_pct": 30,
+        "ack_loss_pct": 30,
+        "normal_pct": 40,
+        "seed": 42,
+        "directory": "experimentos"
+    },
     "health_monitor_config": {
         "endpoint": "/sync/status",
         "temp": {

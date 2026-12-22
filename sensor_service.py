@@ -1,4 +1,5 @@
 import serial
+import experimental as exp
 import serial.tools.list_ports
 import re
 import time
@@ -53,11 +54,30 @@ def detener_lectura():
     global running
     if running:
         running = False
+        if exp.active:
+            hilo_sensores.join()
         log.info("[SENSORS] Servicio de lectura de sensores finalizado.")
 
 # ------------------------------------------------------------------------------
 # SECCIÓN: LECTURA DE DATOS DESDE EL ARUDUINO
 # ------------------------------------------------------------------------------
+
+def capturar_espera(arduino, pending, final=False):
+    """Drenar s?lo bytes ya disponibles, sin alimentar el parser de adquisici?n."""
+    waiting = arduino.in_waiting
+    if waiting:
+        pending += arduino.read(waiting)
+    lines = pending.split(b"\n")
+    tail = lines.pop()
+    frames = []
+    for line in lines:
+        exp.capture(frames, line + b"\n")
+    if final or len(tail) > 65536:
+        exp.capture(frames, tail)
+        tail = b""
+    exp.flush_frames(frames, None)
+    return tail
+
 
 def leer_datos(call_guardar_lectura):
     """
@@ -84,17 +104,24 @@ def leer_datos(call_guardar_lectura):
             time.sleep(10)
             continue
 
+        frames = []
         try:
             with serial.Serial(arduino_port, 9600, timeout=2) as arduino:
                 log.info(f"[SENSORS] Arduino conectado en el puerto {arduino_port}.")
 
                 time.sleep(2)
 
+                pending = b""
                 while running:
-
-                    arduino.reset_input_buffer()
+                    if exp.active:
+                        # Capturar tambi?n el contenido que se iba a purgar.
+                        capturar_espera(arduino, pending, final=True)
+                        pending = b""
+                    else:
+                        arduino.reset_input_buffer()
                     time.sleep(0.1)             # Espera la eliminación del buffer
                     
+                    frames = []
                     lectura_actual = {k: None for k in mapeo.values()}
                     start_time = time.time()    
                     
@@ -110,6 +137,8 @@ def leer_datos(call_guardar_lectura):
 
                                 if not bin_data: continue
 
+                                if exp.active:
+                                    exp.capture(frames, bin_data)
                                 raw_data = bin_data.decode('utf-8', errors='ignore').strip()
                                 match = re.match(r"(.+?):\s*(-?\d+\.?\d*)", raw_data)
                                 
@@ -135,6 +164,8 @@ def leer_datos(call_guardar_lectura):
                         call_guardar_lectura(lectura_actual.copy())
                         log.info(f"[SENSORS] Lectura guardada: {lectura_actual}.")
 
+                    exp.flush_frames(frames, lectura_actual["tur"])
+
                     # Espera interrumpible según config.intervalo_lectura
                     config = cargar_config()
                     intervalo = config.get("intervalo_lectura_seg", 1800) # default 1800s 
@@ -145,12 +176,23 @@ def leer_datos(call_guardar_lectura):
 
                     for _ in range(int(intervalo)):
                         if not running: break
-                        time.sleep(1)
+                        if exp.active:
+                            deadline = time.monotonic() + 1
+                            pending = capturar_espera(arduino, pending)
+                            time.sleep(max(0, deadline - time.monotonic()))
+                        else:
+                            time.sleep(1)
+                if exp.active:
+                    capturar_espera(arduino, pending, final=True)
 
         except serial.SerialException as e:
             log.error(f"[SENSORS-HARDWARE] Error de conexión con Arduino: {e}")
 
         except Exception as e:
+            exp.event("ERROR", error=type(e).__name__)
             log.error(f"[SENSORS] Error inesperado: {e}")
+
+        finally:
+            exp.flush_frames(frames, None)
 
     log.info("[SENSORS] Hilo de lectura finalizado correctamente.")

@@ -108,7 +108,7 @@ def obtener_pendientes():
             return list(
                     Lectura.select()
                     .where(Lectura.is_send==False)
-                    .order_by(Lectura.timestamp.asc())
+                    .order_by(Lectura.timestamp.asc(), Lectura.id.asc())
                     .limit(1000)
                     .dicts()
                 )
@@ -130,7 +130,7 @@ def obtener_lote_pendiente():
             primera = (
                 Lectura.select(Lectura.lote_id)
                 .where((Lectura.is_send == False) & (Lectura.lote_id.is_null(False)))
-                .order_by(Lectura.timestamp.asc())
+                .order_by(Lectura.timestamp.asc(), Lectura.id.asc())
                 .first()
             )
             if primera is None or primera.lote_id is None:
@@ -140,7 +140,7 @@ def obtener_lote_pendiente():
             lecturas = list(
                 Lectura.select()
                 .where((Lectura.is_send == False) & (Lectura.lote_id == lote_id))
-                .order_by(Lectura.timestamp.asc())
+                .order_by(Lectura.timestamp.asc(), Lectura.id.asc())
                 .dicts()
             )
             return lote_id, lecturas
@@ -162,7 +162,7 @@ def crear_lote_pendiente(limite=1000):
             filas = list(
                 Lectura.select(Lectura.id)
                 .where((Lectura.is_send == False) & (Lectura.lote_id.is_null(True)))
-                .order_by(Lectura.timestamp.asc())
+                .order_by(Lectura.timestamp.asc(), Lectura.id.asc())
                 .limit(limite)
                 .tuples()
             )
@@ -175,7 +175,7 @@ def crear_lote_pendiente(limite=1000):
             lecturas = list(
                 Lectura.select()
                 .where((Lectura.is_send == False) & (Lectura.lote_id == lote_id))
-                .order_by(Lectura.timestamp.asc())
+                .order_by(Lectura.timestamp.asc(), Lectura.id.asc())
                 .dicts()
             )
             return lote_id, lecturas
@@ -184,14 +184,15 @@ def crear_lote_pendiente(limite=1000):
             return None, []
 
 
-def obtener_o_crear_lote_pendiente():
+def obtener_o_crear_lote_pendiente(con_origen=False):
     """
     Retoma el lote pendiente más antiguo o crea uno nuevo si no existe.
     """
     lote_id, lecturas = obtener_lote_pendiente()
     if lote_id is not None:
-        return lote_id, lecturas
-    return crear_lote_pendiente()
+        return (lote_id, lecturas, True) if con_origen else (lote_id, lecturas)
+    nuevo = crear_lote_pendiente()
+    return (*nuevo, False) if con_origen else nuevo
 
 
 def eliminar_lecturas_antiguas(dias=30):

@@ -1,4 +1,5 @@
 import requests
+import experimental as exp
 from db_service import actualizar_enviados, obtener_o_crear_lote_pendiente
 import threading
 from conf_service import actualizar_config, cargar_config
@@ -60,7 +61,7 @@ def obtener_info_sincronizacion(base_url, url_consulta, dispositivo_id):
             return None, None
 
         if not data.get('success', False):
-            log.error(f"[SYNC] Error en el servidor {data.get('response')}")
+            log.error("[SYNC] Error en el servidor al consultar configuracion")
             return None, None
 
         api_response = data.get('response')
@@ -108,13 +109,20 @@ def obtener_info_sincronizacion(base_url, url_consulta, dispositivo_id):
 def ejecuta_envio(config):
     """Obtiene el lote pendiente (o crea uno nuevo) y lo envía al servidor."""
     try:
-        lote_id, lecturas = obtener_o_crear_lote_pendiente()
+        if exp.active:
+            lote_id, lecturas, existente = obtener_o_crear_lote_pendiente(con_origen=True)
+        else:
+            lote_id, lecturas = obtener_o_crear_lote_pendiente()
         if not lote_id or not lecturas:
             log.info("[SYNC] Sin datos pendientes de envío.")
             log.info("[SYNC] Operación de envío cancelada.")
             return
 
         log.info(f"[SYNC] Procesando lote {lote_id} de {len(lecturas)} pendientes...")
+        if exp.active:
+            payload = payload_lote(config["dispositivo_id"], lote_id, lecturas)
+            exp.send(config, lote_id, lecturas, payload, existente)
+            return
         exito, ids_enviados = enviar_lecturas(
             config["base_url"], 
             config["url_envio"], 
@@ -126,6 +134,7 @@ def ejecuta_envio(config):
         if exito:
             actualizar_enviados(ids_enviados)
     except Exception as e:
+        exp.event("ERROR", locals().get("lote_id"), error=type(e).__name__)
         log.error(f"[SYNC] Fallo en el proceso de envío de datos: {e}")
 
 
@@ -152,20 +161,7 @@ def enviar_lecturas(base_url, url_envio, dispositivo_id, lote_id, lecturas):
         return False, []
 
     # Serialización de datos
-    payload = {
-        "dispositivoId": dispositivo_id,
-        "loteId": str(lote_id),
-        "lecturas": [{
-                "fecha": l["timestamp"].isoformat() if l["timestamp"] else None,
-                "od": l["od"],
-                "ph": l["ph"],
-                "con": l["con"],
-                "tur": l["tur"],
-                "tsd": l["tsd"],
-                "tem": l["tem"]
-            } for l in lecturas
-        ]
-    }
+    payload = payload_lote(dispositivo_id, lote_id, lecturas)
 
     try:
         url = f"{base_url}{url_envio}"
@@ -190,14 +186,14 @@ def enviar_lecturas(base_url, url_envio, dispositivo_id, lote_id, lecturas):
                 return False, []
 
             if not isinstance(data, dict) or data.get("success") is not True:
-                log.error(f"[SYNC] Respuesta sin éxito del servidor: {response.text}")
+                log.error(f"[SYNC] Respuesta sin éxito del servidor: HTTP {response.status_code}")
                 return False, []
 
             log.info(f"[SYNC] Se envió el lote {lote_id} con {len(lecturas)} registros correctamente.")
             ids_procesados = [l["id"] for l in lecturas]
             return True, ids_procesados
 
-        log.error(f"[SYNC] HTTP {response.status_code}: {response.text}")
+        log.error(f"[SYNC] HTTP {response.status_code}")
         return False, []
 
     except requests.exceptions.RequestException as e:
@@ -228,6 +224,9 @@ def tarea_periodica():
 
     except Exception as e:
         log.error(f"[SYNC] Error en la ejecución de tareas: {e}")
+
+    if exp.closing:
+        return
 
     # 2. Reprogramación del timer
     try:
@@ -263,4 +262,24 @@ def detener_sincronizacion():
     global timer
     if timer:
         timer.cancel()
+        if exp.active:
+            exp.closing = True
+            timer.join()
         log.info("[SYNC] Servicio de sincronización finalizado.")
+
+
+def payload_lote(dispositivo_id, lote_id, lecturas):
+    return {
+        "dispositivoId": dispositivo_id,
+        "loteId": str(lote_id),
+        "lecturas": [{
+                "fecha": l["timestamp"].isoformat() if l["timestamp"] else None,
+                "od": l["od"],
+                "ph": l["ph"],
+                "con": l["con"],
+                "tur": l["tur"],
+                "tsd": l["tsd"],
+                "tem": l["tem"]
+            } for l in lecturas
+        ]
+    }
