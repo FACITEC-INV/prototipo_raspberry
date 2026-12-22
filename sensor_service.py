@@ -71,7 +71,7 @@ def leer_datos(call_guardar_lectura):
         "DO (mg/L)": "od",
         "PH": "ph",
         "COND (µS/cm)": "con",
-        "Turbidity (NTU)": "tur",
+        "Turbidez (NTU)": "tur",
         "TDS(ppm)": "tsd",
         "TEMP (C)": "tem"
     }
@@ -119,6 +119,7 @@ def leer_datos(call_guardar_lectura):
                                     clave = mapeo.get(etiqueta)
                                     if clave:
                                         lectura_actual[clave] = valor
+                                        # log.info(f"Lectura: {lectura_actual}")
 
                             except serial.SerialException as e:
                                 if "device reports readiness" in str(e):
@@ -133,7 +134,7 @@ def leer_datos(call_guardar_lectura):
                     if any(v is not None for v in lectura_actual.values()):
                         call_guardar_lectura(lectura_actual.copy())
                         log.info(f"[SENSORS] Lectura guardada: {lectura_actual}.")
-                        
+
                     # Espera interrumpible según config.intervalo_lectura
                     config = cargar_config()
                     intervalo = config.get("intervalo_lectura_seg", 1800) # default 1800s 

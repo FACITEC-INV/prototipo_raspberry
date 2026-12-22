@@ -1,5 +1,9 @@
 *.db
 *.db*
+*.log*
+*.log.*
+ip.md
+*.csv
 
 # Byte-compiled / optimized / DLL files
 __pycache__/
