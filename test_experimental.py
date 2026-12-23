@@ -15,6 +15,20 @@ from sync_service import ejecuta_envio, enviar_restantes
 
 
 class Diagnostico(unittest.TestCase):
+    def test_ventanas_replica(self):
+        from datetime import datetime, timedelta
+        from replicar_envios import siguiente_lote
+        base = datetime(2026, 12, 22, 8, 37, 17)
+        datos = [{"timestamp": base + timedelta(seconds=s)} for s in (0, 119, 120, 360)]
+        grupos = []
+        cursor, reloj = 0, base
+        while cursor < len(datos):
+            reloj, filas = siguiente_lote(datos, cursor, reloj, timedelta(minutes=2))
+            grupos.append((reloj, filas))
+            cursor += len(filas)
+        self.assertEqual([len(g) for _, g in grupos], [2, 1, 1])
+        self.assertEqual([int((t-base).total_seconds()) for t, _ in grupos], [120, 240, 480])
+
     def test_pregunta(self):
         with patch("builtins.input", side_effect=["?", "Sí", "n"]):
             self.assertTrue(app.continuar_experimento())
@@ -37,6 +51,22 @@ def reply(status=200, **fields):
 
 
 class Experiment(unittest.TestCase):
+    def test_reintento_ocupa_ciclo_completo(self):
+        from datetime import datetime, timedelta
+        from replicar_envios import ejecutar, aplicar_horario_virtual
+        self.start(connection=100)
+        base = datetime(2026, 12, 22, 8)
+        for segundo in (0, 130, 250):
+            store.guardar_lectura({"timestamp": base + timedelta(seconds=segundo), "tur": 2})
+        self.assertTrue(ejecutar(self.config, self.folder, timedelta(minutes=2), False))
+        aplicar_horario_virtual(self.folder)
+        intentos = list(rows(self.folder, exp.SYNC))
+        self.assertEqual([r["record_count"] for r in intentos], ["1", "1", "2", "2"])
+        self.assertEqual([datetime.fromisoformat(r["timestamp"]).minute for r in intentos], [2, 4, 6, 8])
+        self.assertEqual(intentos[0]["batch_id"], intentos[1]["batch_id"])
+        self.assertNotEqual(intentos[1]["batch_id"], intentos[2]["batch_id"])
+        self.http.assert_not_called()
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -113,6 +143,26 @@ class Experiment(unittest.TestCase):
         self.http.return_value = reply(alreadyStored=True)
         self.assertEqual(enviar_restantes(self.config), 0)
         self.assertEqual(self.history()[-1]["event_type"], "DUPLICATE_BATCH_ACK")
+
+    def test_lote_guardado_libera_cola(self):
+        self.start(ack=100)
+        confirmado = reply()
+        confirmado.json.return_value = {"success": True, "response": "LOTE_GUARDADO"}
+        self.http.return_value = confirmado
+        primero = store.guardar_lectura({"tur": 1})
+        self.run_cycle()
+        self.assertFalse(store.Lectura.get_by_id(primero.id).is_send)
+        segundo = store.guardar_lectura({"tur": 2})
+        self.run_cycle()
+        self.assertTrue(store.Lectura.get_by_id(primero.id).is_send)
+        self.assertIsNone(store.Lectura.get_by_id(segundo.id).lote_id)
+        self.run_cycle()
+        inicial, recuperado, siguiente = self.history()
+        self.assertEqual(inicial["batch_id"], recuperado["batch_id"])
+        self.assertNotEqual(recuperado["batch_id"], siguiente["batch_id"])
+        self.assertEqual(recuperado["event_type"], "RECOVERY_SUCCESS")
+        self.assertEqual(recuperado["already_stored"], "")
+        self.assertEqual(json.loads(recuperado["server_response"])["response"], "LOTE_GUARDADO")
 
     def test_ack_restart(self):
         self.start(ack=100)

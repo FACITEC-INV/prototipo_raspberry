@@ -1,5 +1,71 @@
 # Experimento de sincronización y turbidez en M2
 
+## Réplica acelerada de envíos
+
+Desde la raíz del proyecto, ejecutar `python replicar_envios.py` para una
+simulación local sin Arduino, sin red y sin esperas. Requiere el modo
+experimental activo. Lee todas las mediciones de sensores.db, incluso las
+ya enviadas, mediante una copia aislada. Usa las fechas actuales de lectura,
+incluido cualquier ajuste horario aplicado previamente.
+
+Cada ejecución crea una carpeta replica_local o replica_api_real con fecha
+y hora en el directorio experimental. Contiene replica.db, resumen.json,
+ciclos.csv y los registros experimentales. El CSV de turbidez queda vacío
+porque no se está adquiriendo una señal nueva.
+
+La primera lectura fija el inicio. Cada ventana de dos minutos incluye el
+inicio y excluye el extremo final. Se omiten ventanas vacías. Se puede variar
+la duración con `--minutos`. Se mantienen los lotes iniciales, pesos y semilla
+del JSON. Cada ciclo virtual admite un solo intento. Si falla, el ciclo
+siguiente se dedica a retransmitir el lote original. Una vez confirmado,
+el siguiente ciclo libre agrupa hasta 1.000 lecturas pendientes, incluidas
+las acumuladas durante los reintentos. Si hace falta, la réplica continúa
+después de la última ventana de adquisición para completar los envíos.
+Se detiene tras cuatro intentos fallidos del mismo lote o ante 401, 403, 429 o falta de
+token. Una nueva ejecución crea UUID nuevos y vuelve a procesar toda la base.
+
+La opción `--api-real` envía los datos mediante HTTPS a la API configurada.
+Usar un destino de pruebas para evitar duplicar datos. No ejecutar junto con
+app.py. No se consulta el intervalo al servidor. Cada POST espera su respuesta
+antes del siguiente. En la modalidad local se emula LOTE_GUARDADO. Los éxitos
+locales no prueban la persistencia ni la deduplicación del servidor.
+
+Al terminar, experimental_sync.csv usa envio_virtual de ciclos.csv como
+timestamp y hora de inicio del POST. La respuesta virtual suma la latencia
+medida. Los campos HTTP quedan vacíos cuando no hubo solicitud. El CSV
+original se conserva en respaldo/. La latencia HTTP
+solo se mide con API real. El tráfico acelerado puede alterar la latencia y la carga del
+servidor respecto de una prueba con dos minutos reales entre ciclos.
+
+### Métricas de la réplica HTTPS
+
+Ejecutar `python analizar_replica.py experimentos/replica_api_real_FECHA_HORA`
+con la ruta de la ejecución terminada. El script genera metricas.json y
+mediciones.csv en un subdirectorio nuevo sin hacer solicitudes HTTP.
+
+- La latencia de red mide el POST completo con reloj monotónico. El historial
+  incluye respuestas intermedias por renovación de credenciales. Los cálculos
+  de latencia toman el último POST completado de cada intento.
+- La recuperación acelerada de ciclos.csv usa reloj monotónico desde el inicio
+  del primer intento hasta terminar el intento que actualiza la copia local,
+  incluido el registro de eventos. recovery_time_ms del CSV de sincronización
+  mide con reloj UTC desde el primer intento fallido hasta actualizar SQLite.
+  La recuperación virtual representa el número de intervalos modelados.
+- Los retardos con referencia virtual_response usan la hora virtual del
+  intento más la latencia HTTP. recovery_time_ms conserva la duración medida.
+  Para recuperación virtual consultar recuperacion_virtual_s en ciclos.csv.
+  En el respaldo, los campos con referencia historical_to_response o historical_to_stored_at
+  miden la antigüedad de las fechas ajustadas al procesarse la réplica.
+  No representan el retardo de una captura en vivo.
+- Por medición, primer_ack_modelado_ms suma la espera hasta el envío virtual
+  y la latencia HTTP del primer ACK válido, incluso si se ignoró. El cierre
+  local modelado suma la espera hasta el intento aceptado y su duración.
+  Son estimaciones con ventanas fijas, sin modelar competencia entre lotes.
+- Los campos de turbidez de SQLite resumen las mediciones persistidas.
+  Los campos de tramas crudas del resumen quedan vacíos durante la réplica.
+  LOTE_GUARDADO confirma la respuesta de la API, sin demostrar la unicidad
+  de los registros en la base central.
+
 ## Preparación
 
 1. Desde el directorio de la aplicación, con el entorno de M2 activo, ejecutar
@@ -72,10 +138,11 @@ En modo experimental se mantiene la condición HTTP 200/201 y JSON con
 o en el objeto `response`, el adaptador `parse_ack` de `experimental.py`
 admite `alreadyStored`, `already_stored` o `yaAlmacenado` booleanos.
 Son convenciones a validar con el servidor. Si usa otra clave, adaptar el lector
-antes del ensayo. Una marca ausente queda vacía. Tras un ACK previamente válido
-se exige true para marcar el lote. Si falta o es false, DUPLICATE_NOT_CONFIRMED
-se clasifica como REAL_FAILURE y el lote sigue pendiente, lo que puede detener
-la cola. Un fallo original real en ACK_LOSS nunca activa una simulación posterior.
+antes del ensayo. Una marca ausente queda vacía. Tras un ACK previamente válido,
+M2 acepta `"response": "LOTE_GUARDADO"` aunque no haya marca de duplicado.
+También acepta una marca explícita de duplicado verdadera. Si faltan ambas
+confirmaciones, el lote sigue pendiente con DUPLICATE_NOT_CONFIRMED.
+Un fallo original real en ACK_LOSS nunca activa una simulación posterior.
 RECOVERY_SUCCESS sin marca de duplicado expresa recuperación local, sin evidencia
 independiente de una inserción nueva. Solo DUPLICATE_BATCH_ACK acredita la declaración
 explícita de duplicado. La actualización local exige el total de filas en una transacción.

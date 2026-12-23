@@ -169,6 +169,8 @@ def parse_ack(response, batch):
     if not isinstance(body, dict):
         return {}, "INVALID_JSON"
     safe = {}
+    if body.get("response") == "LOTE_GUARDADO":
+        safe["response"] = "LOTE_GUARDADO"
     error = ""
     for obj in (body, body.get("response")):
         if not isinstance(obj, dict):
@@ -202,7 +204,7 @@ def parse_ack(response, batch):
     return safe, error
 
 
-def transmit(config, payload, trial, row):
+def transmit(config, payload, trial, row, *, local_ack=None, replay=False):
     history = []
 
     def measure(request, *args, **kwargs):
@@ -217,28 +219,35 @@ def transmit(config, payload, trial, row):
         row["http_history"] = json.dumps(history)
         return response
 
-    response = request_con_jwt("POST", config["base_url"] + config["url_envio"],
-                               json=payload, headers={"Content-Type": "application/json"},
-                               timeout=(10, 60), reintentar_401=True, medir=measure)
+    if local_ack is not None:
+        response = local_ack(payload)
+    else:
+        response = request_con_jwt("POST", config["base_url"] + config["url_envio"],
+                                   json=payload, headers={"Content-Type": "application/json"},
+                                   timeout=(10, 60), reintentar_401=True, medir=measure)
     if response is None:
         return "NO_TOKEN"
     safe, error = parse_ack(response, trial.batch)
     row.update(server_response=json.dumps(safe), already_stored=safe.get("already_stored"))
     if error:
         return error
-    reference = safe.get("stored_at", row["response_timestamp"])
-    row["delay_reference"] = "stored_at" if "stored_at" in safe else "response"
-    for field, key in [("first", "synchronization_delay_ms"), ("last", "last_measurement_delay_ms")]:
-        delta = datetime.fromisoformat(reference) - datetime.fromisoformat(row[field + "_measurement_timestamp"])
-        row[key] = round(delta.total_seconds() * 1000, 3)
-    if trial.confirmed and row["already_stored"] is not True:
+    if local_ack is None:
+        reference = safe.get("stored_at", row["response_timestamp"])
+        row["delay_reference"] = "stored_at" if "stored_at" in safe else "response"
+        if replay:
+            row["delay_reference"] = "historical_to_" + row["delay_reference"]
+        for field, key in [("first", "synchronization_delay_ms"), ("last", "last_measurement_delay_ms")]:
+            delta = datetime.fromisoformat(reference) - datetime.fromisoformat(row[field + "_measurement_timestamp"])
+            row[key] = round(delta.total_seconds() * 1000, 3)
+    if (trial.confirmed and row["already_stored"] is not True
+            and safe.get("response") != "LOTE_GUARDADO"):
         return "DUPLICATE_NOT_CONFIRMED"
     trial.confirmed = True
     trial.save(only=[Trial.confirmed])
     return ""
 
 
-def send(config, batch, readings, payload, existing=False, final=False):
+def send(config, batch, readings, payload, existing=False, final=False, *, replay=False, local_ack=None):
     trial = reserve(batch, existing, final)
     first = trial.attempts == 1
     scenario = trial.scenario
@@ -255,7 +264,7 @@ def send(config, batch, readings, payload, existing=False, final=False):
         if not final and first and scenario == "CONNECTION_FAILURE":
             row["event_type"] = "SIMULATED_CONNECTION_FAILURE"
         else:
-            error = transmit(config, payload, trial, row)
+            error = transmit(config, payload, trial, row, local_ack=local_ack, replay=replay)
             if error:
                 row["error_message"] = error
             elif not final and first and scenario == "ACK_LOSS":
@@ -276,8 +285,9 @@ def send(config, batch, readings, payload, existing=False, final=False):
     if not row["local_status_updated"] and not trial.failed_at:
         trial.failed_at, trial.failure = row["timestamp"], kind
     elif row["local_status_updated"] and trial.failed_at:
-        delta = datetime.now(timezone.utc) - datetime.fromisoformat(trial.failed_at)
-        row["recovery_time_ms"] = round(delta.total_seconds() * 1000, 3)
+        if local_ack is None:
+            delta = datetime.now(timezone.utc) - datetime.fromisoformat(trial.failed_at)
+            row["recovery_time_ms"] = round(delta.total_seconds() * 1000, 3)
         event("RECOVERED", batch, first_failure=trial.failure)
     row["first_failure"] = trial.failure
     try:
@@ -286,3 +296,4 @@ def send(config, batch, readings, payload, existing=False, final=False):
         write(SYNC, row)
         event(kind, batch, attempt=trial.attempts, error=row.get("error_message"),
               already_stored=row.get("already_stored"))
+    return row

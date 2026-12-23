@@ -222,4 +222,6 @@ __marimo__/
 # Streamlit
 .streamlit/secrets.toml
 
-/experimentos/
+/experimentos/*
+!/experimentos/quitar_lotes.py
+!/experimentos/estudio_12h.py
