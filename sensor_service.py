@@ -67,8 +67,10 @@ def detener_lectura():
 # SECCIÓN: LECTURA DE DATOS DESDE EL ARUDUINO
 # ------------------------------------------------------------------------------
 
-def capturar_espera(arduino, pending, final=False):
-    """Drenar s?lo bytes ya disponibles, sin alimentar el parser de adquisici?n."""
+def capturar_espera(arduino, pending, final=False, captura=None):
+    """Leer los bytes disponibles y conservar las líneas parciales."""
+    if captura is None:
+        captura = exp.CapturaSerial()
     waiting = arduino.in_waiting
     if waiting:
         pending += arduino.read(waiting)
@@ -76,9 +78,9 @@ def capturar_espera(arduino, pending, final=False):
     tail = lines.pop()
     frames = []
     for line in lines:
-        exp.capture(frames, line + b"\n")
+        captura.recibir(frames, line + b"\n")
     if final or len(tail) > 65536:
-        exp.capture(frames, tail)
+        captura.recibir(frames, tail)
         tail = b""
     exp.flush_frames(frames, None)
     return tail
@@ -118,11 +120,10 @@ def leer_datos(call_guardar_lectura):
                 time.sleep(2)
 
                 pending = b""
+                captura = exp.CapturaSerial()
                 while running:
                     if exp.active:
-                        # Capturar tambi?n el contenido que se iba a purgar.
-                        capturar_espera(arduino, pending, final=True)
-                        pending = b""
+                        pending = capturar_espera(arduino, pending, captura=captura)
                     else:
                         arduino.reset_input_buffer()
                     time.sleep(0.1)             # Espera la eliminación del buffer
@@ -144,7 +145,9 @@ def leer_datos(call_guardar_lectura):
                                 if not bin_data: continue
 
                                 if exp.active:
-                                    exp.capture(frames, bin_data)
+                                    bin_data = pending + bin_data
+                                    pending = b""
+                                    captura.recibir(frames, bin_data)
                                 raw_data = bin_data.decode('utf-8', errors='ignore').strip()
                                 match = re.match(r"(.+?):\s*(-?\d+\.?\d*)", raw_data)
                                 
@@ -184,12 +187,12 @@ def leer_datos(call_guardar_lectura):
                         if not running: break
                         if exp.active:
                             deadline = time.monotonic() + 1
-                            pending = capturar_espera(arduino, pending)
+                            pending = capturar_espera(arduino, pending, captura=captura)
                             time.sleep(max(0, deadline - time.monotonic()))
                         else:
                             time.sleep(1)
                 if exp.active:
-                    capturar_espera(arduino, pending, final=True)
+                    capturar_espera(arduino, pending, final=True, captura=captura)
 
         except serial.SerialException as e:
             log.error(f"[SENSORS-HARDWARE] Error de conexión con Arduino: {e}")

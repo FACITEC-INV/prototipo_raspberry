@@ -188,8 +188,10 @@ sin reemplazar archivos. Puede ejecutarse sobre una copia de los CSV.
   Solo la última lectura aceptada en la ventana de adquisición puede tener
   `stored_turbidity`. El parser original puede guardar un prefijo numérico de
   una trama inválida. El análisis excluye las inválidas de los cálculos numéricos.
-  El formato actual solo identifica NTU. Para añadir datos en M1, transmitir en
-  la misma línea `Turbidez (NTU): <ntu>;voltage=<voltios>;adc_value=<adc>`
+  M2 asocia `Voltaje (V): 4.1877` con la siguiente línea `Turbidez (NTU): 45.8`.
+  Si aparece otra etiqueta intermedia, descarta el voltaje pendiente.
+  También admite el formato en una sola línea
+  `Turbidez (NTU): <ntu>;voltage=<voltios>;adc_value=<adc>`
   con los valores observados de la misma muestra, punto decimal y fin de línea.
   Omitir campos no disponibles. M2 no los estima. Las tramas con indicios de
   credenciales se enmascaran.

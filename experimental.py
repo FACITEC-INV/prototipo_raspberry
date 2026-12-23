@@ -102,7 +102,25 @@ def event(kind, batch=None, **details):
                                              event=kind, batch_id=batch, **details))
 
 
-def capture(frames, data):
+class CapturaSerial:
+    """Asocia el voltaje con la siguiente línea de turbidez del mismo puerto."""
+
+    def __init__(self):
+        self.voltaje = None
+
+    def recibir(self, frames, data):
+        linea = data.strip()
+        if not linea:
+            return
+        anterior, self.voltaje = self.voltaje, None
+        match = re.fullmatch(rb"Voltaje\s*\(V\)\s*:\s*([+-]?\d+(?:\.\d+)?)", linea, re.I)
+        if match:
+            self.voltaje = match.group(1).decode("ascii")
+            return
+        capture(frames, data, anterior)
+
+
+def capture(frames, data, voltage=None):
     frame = data.decode("utf8", errors="backslashreplace")
     if not frame.strip().lower().startswith("turbidez"):
         return
@@ -111,7 +129,7 @@ def capture(frames, data):
     raw = frame.partition(":")[2].strip()
     value = re.split(r"[,;]", raw, maxsplit=1)[0].strip()
     row = dict(timestamp=now(), device_id=device, raw_serial_frame=frame,
-               turbidity_raw=value, parsing_status="INVALID")
+               turbidity_raw=value, voltage=voltage, parsing_status="INVALID")
     for key, val in re.findall(r"[,;]\s*(voltage|adc_value)\s*[:=]\s*([^;,]*)", raw):
         row[key] = val.strip()
     if (re.fullmatch(r"-?\d+\.?\d*", value) and math.isfinite(float(value))

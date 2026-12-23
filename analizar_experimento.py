@@ -65,7 +65,10 @@ def analyze(folder):
 
     readings = invalid = 0
     sensors = {"turbidity_raw": [], "voltage": [], "adc_value": []}
-    for row in rows(folder, "experimental_turbidity_raw.csv"):
+    raw_file = "experimental_turbidity_raw.csv"
+    raw_available = (folder / raw_file).is_file()
+    raw_rows = rows(folder, raw_file) if raw_available else ()
+    for row in raw_rows:
         readings += 1
         for field, values in sensors.items():
             try:
@@ -86,9 +89,12 @@ def analyze(folder):
                 latency_ms={k: stats(v) for k, v in latency.items()},
                 latency_by_phase_ms={k: stats(v) for k, v in phases.items()},
                 recovery_ms={k: stats(v) for k, v in recovery.items()},
-                readings=readings, invalid=invalid, zeros=tur.count(0),
-                negatives=sum(x < 0 for x in tur),
-                sensors={k: stats(v) for k, v in sensors.items()})
+                raw_turbidity_status=("available" if readings else "empty" if raw_available else "missing"),
+                readings=readings if raw_available else None,
+                invalid=invalid if raw_available else None,
+                zeros=tur.count(0) if raw_available else None,
+                negatives=sum(x < 0 for x in tur) if raw_available else None,
+                sensors={k: stats(v) for k, v in sensors.items()} if raw_available else None)
 
 
 if __name__ == "__main__":

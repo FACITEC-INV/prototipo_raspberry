@@ -51,6 +51,17 @@ def reply(status=200, **fields):
 
 
 class Experiment(unittest.TestCase):
+    def test_resumen_sin_turbidez_cruda(self):
+        self.start()
+        store.guardar_lectura({"tur": 1})
+        self.run_cycle()
+        (self.folder / exp.RAW).unlink()
+        resumen = analyze(self.folder)
+        self.assertEqual(resumen["attempts"], 1)
+        self.assertEqual(resumen["raw_turbidity_status"], "missing")
+        self.assertIsNone(resumen["readings"])
+        self.assertIsNone(resumen["zeros"])
+
     def test_reintento_ocupa_ciclo_completo(self):
         from datetime import datetime, timedelta
         from replicar_envios import ejecutar, aplicar_horario_virtual
@@ -252,6 +263,28 @@ class Experiment(unittest.TestCase):
                        capture_output=True, check=True)
         report = next(self.folder.glob("resumen_*.json"))
         self.assertEqual(json.loads(report.read_text())["attempts"], 1)
+
+    def test_voltaje_arduino(self):
+        from sensor_service import capturar_espera
+        self.start()
+        captura = exp.CapturaSerial()
+        puerto = Mock(in_waiting=20)
+        puerto.read.side_effect = [b"TDS(ppm): 246\r\nVoltaje (V): 4.18",
+                                   b"77\r\r\nTurbidez (NTU): 45.8\r\nTurbidez (NTU): 0\n",
+                                   b"Voltaje (V): 4.1900\n"]
+        pendiente = b""
+        for _ in range(3):
+            pendiente = capturar_espera(puerto, pendiente, captura=captura)
+        frames = []
+        captura.recibir(frames, b"Turbidez (NTU): 37.4\n")
+        captura.recibir(frames, b"Voltaje (V): 4.1000\n")
+        captura.recibir(frames, b"Temperatura (C): 25.83\n")
+        captura.recibir(frames, b"Turbidez (NTU): 0\n")
+        exp.flush_frames(frames, 0)
+        datos = list(rows(self.folder, exp.RAW))
+        self.assertEqual([x["voltage"] for x in datos], ["4.1877", "", "4.1900", ""])
+        self.assertEqual(datos[0]["turbidity_raw"], "45.8")
+        self.assertEqual(analyze(self.folder)["sensors"]["voltage"]["n"], 2)
 
     def test_drain(self):
         from sensor_service import capturar_espera
